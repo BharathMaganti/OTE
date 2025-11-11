@@ -1,0 +1,266 @@
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+import csv
+from datetime import datetime
+
+def estimate_mttd(score):
+    """
+    Estimates MTTD based on NDOS score thresholds.
+    """
+    if score <= 60:
+        return ">8 hours"
+    elif score <= 70:
+        return ">6 hours"
+    elif score <= 80:
+        return "4 hours"
+    elif score <= 90:
+        return "2 hours"
+    else:
+        return "<2 hours"
+
+def calculate_visibility():
+    try:
+        num_services = int(entry_num_services.get())
+        if num_services <= 0:
+            raise ValueError("Number of services must be positive.")
+        
+        subsystem_type = subsystem_var.get()
+        er = float(entry_er.get())
+        historical_improvement = float(entry_historical.get())
+        ddl = float(entry_ddl.get())  # Now in ms
+        
+        if er < 0 or historical_improvement < 0 or ddl < 0:
+            raise ValueError("ER, historical improvement, and DDL must be non-negative.")
+        
+        total_visible = 0
+        total_spans = 0
+        service_data = []
+        
+        # Collect service data from the dynamic entries
+        for i in range(num_services):
+            visible_var = visible_vars[i]
+            invisible_var = invisible_vars[i]
+            name_var = name_vars[i]
+            
+            visible = int(visible_var.get())
+            invisible = int(invisible_var.get())
+            name = name_var.get().strip()
+            
+            total = visible + invisible
+            if total > 0:
+                coverage = (visible / total) * 100
+                service_data.append((name or f"Service {i+1}", coverage))
+                total_visible += visible
+                total_spans += total
+        
+        if total_spans == 0:
+            raise ValueError("No spans entered across services.")
+        
+        span_coverage = (total_visible / total_spans) * 100
+        trace_completeness = float(entry_trace.get())
+        
+        # NDOS Calculation
+        max_ddl = 300.0
+        max_er = 5.0
+        
+        ddl_norm = 100 - (ddl / max_ddl * 100)
+        er_norm = 100 - (er / max_er * 100)
+        
+        if subsystem_type == 'third-party':
+            w_tc, w_sc, w_ddl, w_er = 0.3, 0.3, 0.25, 0.15
+        elif subsystem_type == 'pas':
+            w_tc, w_sc, w_ddl, w_er = 0.35, 0.35, 0.2, 0.1
+        else:  # upstream or downstream
+            w_tc, w_sc, w_ddl, w_er = 0.4, 0.3, 0.2, 0.1
+        
+        base_score = (w_tc * trace_completeness + w_sc * span_coverage + w_ddl * ddl_norm + w_er * er_norm)
+        ndos = min(base_score * (1 + historical_improvement / 100), 100)
+        
+        # Estimate MTTD based on NDOS
+        mttd_estimate = estimate_mttd(ndos)
+        
+        # Update results
+        result_label.config(text=f"Novel Dynamic Observability Score (NDOS): {ndos:.2f}%")
+        
+        healthy = 90.0
+        if ndos >= healthy:
+            rec_text = f"Excellent! ({ndos:.2f}%) meets {healthy}% threshold. Estimated MTTD: {mttd_estimate}."
+        else:
+            gap = healthy - ndos
+            rec_text = f"Improvement needed ({ndos:.2f}%). Target +{gap:.2f}%. Estimated MTTD: {mttd_estimate}."
+        
+        recommendation_label.config(text=rec_text)
+        
+        # Update per-service table
+        for item in tree.get_children():
+            tree.delete(item)
+        for name, cov in service_data:
+            tree.insert("", "end", values=(name, f"{cov:.2f}%"))
+        
+        # Store data for CSV export
+        global export_data
+        export_data = {
+            'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            'subsystem_type': subsystem_type,
+            'trace_completeness': trace_completeness,
+            'span_coverage': span_coverage,
+            'ddl_ms': ddl,
+            'er_percent': er,
+            'historical_improvement': historical_improvement,
+            'ndos': ndos,
+            'mttd_estimate': mttd_estimate,
+            'recommendation': rec_text,
+            'services': service_data
+        }
+        
+        # Show message
+        messagebox.showinfo("Calculation Complete", f"NDOS: {ndos:.2f}%\nEstimated MTTD: {mttd_estimate}\nResults ready for export!")
+        
+    except ValueError as e:
+        messagebox.showerror("Input Error", str(e))
+
+def save_to_csv():
+    if 'export_data' not in globals():
+        messagebox.showwarning("No Data", "Please calculate results first!")
+        return
+    
+    filename = filedialog.asksaveasfilename(
+        defaultextension=".csv",
+        filetypes=[("CSV files", "*.csv")],
+        initialname="ndos_results.csv"
+    )
+    if not filename:
+        return
+    
+    try:
+        with open(filename, 'w', newline='', encoding='utf-8') as csvfile:
+            writer = csv.writer(csvfile)
+            writer.writerow(['Metric', 'Value'])  # Header for overall metrics
+            writer.writerow(['Timestamp', export_data['timestamp']])
+            writer.writerow(['Subsystem Type', export_data['subsystem_type']])
+            writer.writerow(['Trace Completeness (%)', f"{export_data['trace_completeness']:.2f}"])
+            writer.writerow(['Span Coverage (%)', f"{export_data['span_coverage']:.2f}"])
+            writer.writerow(['Data Delivery Latency (ms)', f"{export_data['ddl_ms']:.2f}"])
+            writer.writerow(['Error Rate (%)', f"{export_data['er_percent']:.2f}"])
+            writer.writerow(['Historical Improvement (%)', f"{export_data['historical_improvement']:.2f}"])
+            writer.writerow(['Novel Dynamic Observability Score (NDOS) (%)', f"{export_data['ndos']:.2f}"])
+            writer.writerow(['Estimated MTTD', export_data['mttd_estimate']])
+            writer.writerow(['Recommendation', export_data['recommendation']])
+            writer.writerow([])  # Empty row
+            writer.writerow(['Service Name', 'Coverage (%)'])  # Header for services
+            for name, cov in export_data['services']:
+                writer.writerow([name, f"{cov:.2f}"])
+        
+        messagebox.showinfo("Export Successful", f"Results saved to {filename}")
+    except Exception as e:
+        messagebox.showerror("Export Error", f"Failed to save CSV: {str(e)}")
+
+def add_service_entries():
+    num = int(entry_num_services.get())
+    # Clear existing
+    for widget in service_frame.winfo_children():
+        widget.destroy()
+    
+    global name_vars, visible_vars, invisible_vars
+    name_vars = []
+    visible_vars = []
+    invisible_vars = []
+    
+    for i in range(num):
+        # Name
+        ttk.Label(service_frame, text=f"Service {i+1} Name:").grid(row=i, column=0, sticky="w", padx=5, pady=2)
+        name_var = tk.StringVar()
+        name_entry = ttk.Entry(service_frame, textvariable=name_var, width=15)
+        name_entry.grid(row=i, column=1, sticky="ew", padx=5, pady=2)
+        name_vars.append(name_var)
+        
+        # Visible
+        ttk.Label(service_frame, text="Visible Spans:").grid(row=i, column=2, sticky="w", padx=5, pady=2)
+        vis_var = tk.StringVar(value="0")
+        vis_entry = ttk.Entry(service_frame, textvariable=vis_var, width=10)
+        vis_entry.grid(row=i, column=3, padx=5, pady=2)
+        visible_vars.append(vis_var)
+        
+        # Invisible
+        ttk.Label(service_frame, text="Invisible Spans:").grid(row=i, column=4, sticky="w", padx=5, pady=2)
+        inv_var = tk.StringVar(value="0")
+        inv_entry = ttk.Entry(service_frame, textvariable=inv_var, width=10)
+        inv_entry.grid(row=i, column=5, padx=5, pady=2)
+        invisible_vars.append(inv_var)
+    
+    service_frame.grid_columnconfigure(1, weight=1)
+
+# GUI Setup
+root = tk.Tk()
+root.title("Novel Dynamic Observability Score (NDOS) Calculator")
+root.geometry("800x650")
+
+# Number of services
+ttk.Label(root, text="Number of Services:").pack(pady=5)
+entry_num_services = ttk.Entry(root, width=10)
+entry_num_services.pack()
+entry_num_services.insert(0, "1")
+
+add_button = ttk.Button(root, text="Add Services", command=add_service_entries)
+add_button.pack(pady=5)
+
+service_frame = ttk.Frame(root)
+service_frame.pack(fill="x", padx=10, pady=5)
+
+# Subsystem type
+ttk.Label(root, text="Subsystem Type:").pack(pady=(10,0))
+subsystem_var = tk.StringVar(value="upstream")
+subsystem_combo = ttk.Combobox(root, textvariable=subsystem_var, values=["upstream", "downstream", "pas", "third-party"], state="readonly")
+subsystem_combo.pack(pady=5)
+
+# Trace, DDL, ER, Historical
+input_frame = ttk.Frame(root)
+input_frame.pack(fill="x", padx=10, pady=5)
+
+ttk.Label(input_frame, text="Trace Completeness (%):").grid(row=0, column=0, sticky="w")
+entry_trace = ttk.Entry(input_frame, width=10)
+entry_trace.grid(row=0, column=1, padx=5)
+entry_trace.insert(0, "50")
+
+ttk.Label(input_frame, text="Data Delivery Latency (ms):").grid(row=0, column=2, sticky="w")
+entry_ddl = ttk.Entry(input_frame, width=10)
+entry_ddl.grid(row=0, column=3, padx=5)
+entry_ddl.insert(0, "200")
+
+ttk.Label(input_frame, text="Error Rate (%):").grid(row=1, column=0, sticky="w")
+entry_er = ttk.Entry(input_frame, width=10)
+entry_er.grid(row=1, column=1, padx=5)
+entry_er.insert(0, "3.0")
+
+ttk.Label(input_frame, text="Historical Improvement (%):").grid(row=1, column=2, sticky="w")
+entry_historical = ttk.Entry(input_frame, width=10)
+entry_historical.grid(row=1, column=3, padx=5)
+entry_historical.insert(0, "0")
+
+# Buttons
+button_frame = ttk.Frame(root)
+button_frame.pack(pady=10)
+
+calc_button = ttk.Button(button_frame, text="Calculate NDOS", command=calculate_visibility)
+calc_button.pack(side="left", padx=5)
+
+save_button = ttk.Button(button_frame, text="Save to CSV", command=save_to_csv)
+save_button.pack(side="left", padx=5)
+
+# Results
+result_label = ttk.Label(root, text="NDOS: --", font=("Arial", 12, "bold"))
+result_label.pack(pady=5)
+
+recommendation_label = ttk.Label(root, text="", wraplength=700)
+recommendation_label.pack(pady=5)
+
+# Per-service table
+ttk.Label(root, text="Per-Service Span Coverage:").pack(pady=(10,0))
+tree = ttk.Treeview(root, columns=("Service", "Coverage"), show="headings", height=5)
+tree.heading("Service", text="Service")
+tree.heading("Coverage", text="Coverage %")
+tree.column("Service", width=250)
+tree.column("Coverage", width=100)
+tree.pack(fill="x", padx=10)
+
+root.mainloop()
